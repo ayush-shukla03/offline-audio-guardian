@@ -1,0 +1,36 @@
+# Keil uVision build output and per-user files
+Objects/
+Listings/
+*.uvguix.*
+*.uvoptx.bak
+*.uvprojx.bak
+*.scvd
+*.dep
+*.lst
+*.o
+*.d
+*.crf
+*.axf
+*.htm
+*.lnp
+*.map
+*.build_log.htm
+JLinkLog.txt
+EventRecorderStub.scvd
+
+# Python
+__pycache__/
+*.pyc
+
+# LaTeX build files
+*.aux
+*.log
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,808 @@
+% =====================================================================
+%  Offline Audio Guardian - Project Report
+%  Build:  pdflatex main.tex  (run twice)   or   latexmk -pdf main.tex
+%  Photos: figures/setup1.jpg, figures/setup2.jpg
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.0cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx,longtable,multirow}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,shapes.geometric}
+\usepackage[hidelinks]{hyperref}
+\usepackage{fancyhdr}
+
+% ---------------------------------------------------------------- edit me
+\newcommand{\projtitle}{Offline Audio Guardian}
+\newcommand{\projsubtitle}{An Offline Keyword-Spotting Voice Controller for Assistive Room Control\\on the STM32F407 (MCBSTM32F400) with a Wireless ESP32-S3 Actuator Node}
+\newcommand{\eventname}{EEE G512 / VLSI Design Contest}
+\newcommand{\institute}{BITS Pilani, K.K. Birla Goa Campus}
+\newcommand{\reportdate}{\today}
+% ------------------------------------------------------------------------
+
+\newcommand{\fillin}[1]{\colorbox{yellow!40}{\textsf{\small #1}}}
+\newcommand{\fillinpar}[1]{\noindent\colorbox{yellow!40}{\parbox{\dimexpr\linewidth-2\fboxsep}{\textsf{\small #1}}}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\photo}[3][0.8\linewidth]{%
+  \IfFileExists{figures/#2}{\includegraphics[width=#1]{figures/#2}}{%
+    \fbox{\parbox[c][5cm][c]{#1}{\centering\textsf{Photo placeholder: figures/#2}\\[2pt]\small #3}}}}
+
+\definecolor{codebg}{rgb}{0.96,0.96,0.96}
+\lstset{basicstyle=\ttfamily\footnotesize, backgroundcolor=\color{codebg},
+        frame=single, rulecolor=\color{gray!40}, breaklines=true,
+        columns=fullflexible, keepspaces=true, showstringspaces=false,
+        commentstyle=\color{gray}, keywordstyle=\color{blue!60!black}}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\small \projtitle}
+\rhead{\small Project report}
+\cfoot{\thepage}
+
+\setlength{\parskip}{4pt}
+\setlength{\emergencystretch}{2em}
+\setlist{itemsep=2pt,topsep=3pt}
+
+\begin{document}
+
+% ================================================================ title
+\begin{titlepage}
+\centering
+\vspace*{1.5cm}
+{\Huge\bfseries \projtitle\par}
+\vspace{0.6cm}
+{\large \projsubtitle\par}
+\vspace{1.5cm}
+{\large Project report\par}
+\vspace{0.3cm}
+{\large \eventname\par}
+\vspace{1.5cm}
+{\large\bfseries Team\par}
+\vspace{0.2cm}
+\begin{tabular}{l}
+Ayush Shukla\\
+Harman Kishnadwala\\
+Prashanth Kannan\\
+Shashank Sadashiv\\
+Udyan Mishra
+\end{tabular}
+
+
+\vfill
+{\large \institute\par}
+\vspace{0.2cm}
+{\large \reportdate\par}
+\end{titlepage}
+
+% ================================================================ abstract
+\begin{abstract}
+\noindent
+The Offline Audio Guardian is a voice-controlled room controller that works
+without any internet connection. Spoken commands are recognised entirely on a
+microcontroller and used to control a fan, a curtain, a light and a motor. An
+emergency keyword raises an alarm that stays latched until it is explicitly
+cleared. The keyword spotter runs on the STM32F407IG (Arm Cortex-M4F, 168\,MHz)
+of a Keil MCBSTM32F400 evaluation board. Its input is the board's MP45DT02
+digital MEMS microphone. The microphone's 1-bit pulse-density-modulated (PDM)
+stream is captured with the I\textsuperscript{2}S peripheral and DMA. It is then
+decimated to 16\,kHz PCM in firmware and converted into 49$\times$10 MFCC
+feature frames. These are classified every 240\,ms by a fully int8-quantised
+depthwise-separable CNN (DS-CNN, 12 classes, trained on Google Speech Commands
+v0.02, 90.98\,\% int8 test accuracy). We re-implemented the network in plain C
+with TensorFlow Lite integer arithmetic instead of using TensorFlow Lite Micro.
+Its int8 outputs match the TensorFlow Lite reference kernels exactly on all
+golden vectors and on 200 random inputs. Accepted commands update a room state
+that is shown on the board's colour LCD and sent over USART1 to an ESP32-S3,
+which acts as the system's Wi-Fi radio. That board relays the state over
+ESP-NOW to a second ESP32-S3, which drives two MG996R servos, a relay-switched
+motor, an LED and an RGB status LED. The report describes the hardware
+interfacing, the signal-processing and inference firmware, the wireless
+actuator link, the way the design was fitted under the 32\,KB image limit of
+the unlicensed Keil toolchain, and the verification carried out.
+\end{abstract}
+
+\setcounter{tocdepth}{1}
+\tableofcontents
+\vspace{0.5cm}
+
+% ================================================================ 1
+\section{Introduction}
+
+\subsection{Motivation}
+Voice control is a natural interface for elderly people and people with
+limited mobility. Most voice assistants, however, send audio to a cloud
+service. They need a working internet connection, add latency, and raise
+privacy concerns because audio leaves the room. For a small, fixed set of
+commands none of this is necessary. A keyword spotter small enough to run on a
+microcontroller can recognise the commands locally and act on them within a
+fraction of a second, with no audio ever leaving the device.
+
+\subsection{Objectives}
+\begin{enumerate}
+  \item Recognise a fixed vocabulary of spoken commands completely offline on a
+        Cortex-M4 microcontroller, from the on-board digital microphone.
+  \item Reproduce the machine-learning team's feature pipeline and int8 model
+        exactly on the target, verified against golden reference vectors.
+  \item Map the recognised words to room actions (fan speed and direction,
+        curtain, light, motor) and an emergency alarm with an audible buzzer
+        that keeps sounding until the user says ``go''.
+  \item Give clear local feedback on the board's colour LCD and LEDs.
+  \item Drive the physical actuators wirelessly from a separate node.
+  \item Build everything with the tools available to us: Keil \textmu Vision
+        without a licence, i.e.\ with a 32\,KB linker image limit.
+\end{enumerate}
+
+\subsection{Summary of the result}
+The final system has three nodes (Figure~\ref{fig:arch}):
+\begin{itemize}
+  \item the \textbf{STM32F407} board, which captures audio, extracts features,
+        runs the network, makes the decision, drives the LCD, LEDs and buzzer,
+        and sends the room state over UART;
+  \item \textbf{ESP32-S3 \#1}, a UART-to-Wi-Fi bridge (the STM32 board has no
+        radio), which broadcasts the state with ESP-NOW;
+  \item \textbf{ESP32-S3 \#2}, which receives the state and drives the
+        actuators.
+\end{itemize}
+
+% ================================================================ 2
+\section{System architecture}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  blk/.style={draw, rounded corners=3pt, align=center, minimum height=1.1cm,
+              text width=2.7cm, font=\small},
+  stm/.style={blk, fill=teal!10},
+  esp/.style={blk, fill=violet!10},
+  act/.style={blk, fill=orange!12},
+  arr/.style={-{Stealth[length=2.2mm]}, thick},
+  lab/.style={font=\scriptsize, align=center}]
+  \node[blk, fill=gray!10] (mic) at (0,0) {MP45DT02\\PDM mic};
+  \node[stm] (stm) at (4.6,0) {STM32F407IG\\keyword spotter\\+ decision};
+  \node[esp] (b1)  at (9.6,0) {ESP32-S3 \#1\\UART $\to$ ESP-NOW\\bridge};
+  \node[blk, fill=gray!10] (ui) at (4.6,-2.6) {GLCD 320$\times$240,\\8 LEDs, buzzer};
+  \node[esp] (b2)  at (9.6,-2.6) {ESP32-S3 \#2\\actuator node};
+  \node[act] (srv) at (7.6,-5.0) {2$\times$ MG996R\\fan, curtain};
+  \node[act] (rel) at (11.6,-5.0) {relay $\to$ motor,\\LED, RGB LED};
+  \draw[arr] (mic) -- node[lab, above]{1-bit PDM} (stm);
+  \draw[arr] (stm) -- node[lab, above]{USART1\\115200 Bd} (b1);
+  \draw[arr, dashed] (b1) -- node[lab, right]{ESP-NOW\\2.4 GHz} (b2);
+  \draw[arr] (stm) -- node[lab, right]{FSMC, GPIO,\\TIM10} (ui);
+  \draw[arr] (b2.south) -- (srv.north);
+  \draw[arr] (b2.south) -- (rel.north);
+\end{tikzpicture}
+\caption{System architecture.}
+\label{fig:arch}
+\end{figure}
+
+The processing chain inside the STM32 is shown in Figure~\ref{fig:chain}.
+Audio capture and the PDM decimation run in a DMA interrupt every 10\,ms.
+Feature extraction, inference, the decision logic and the user interface run in
+the main loop.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  node distance=0.35cm,
+  s/.style={draw, rounded corners=2pt, align=center, font=\scriptsize,
+            minimum height=0.95cm, text width=1.68cm, fill=teal!8},
+  arr/.style={-{Stealth[length=1.8mm]}}]
+  \node[s] (a) {I\textsuperscript{2}S2 + DMA\\1.024 MHz PDM};
+  \node[s, right=of a] (b) {PDM$\to$PCM\\sinc$^4$ + FIR\\16 kHz};
+  \node[s, right=of b] (c) {PCM ring\\8192 samples};
+  \node[s, right=of c] (d) {MFCC\\every 20 ms};
+  \node[s, right=of d] (e) {DS-CNN int8\\every 240 ms};
+  \node[s, right=of e] (f) {threshold,\\voting,\\lock-out};
+  \node[s, right=of f] (g) {room state\\LCD / UART};
+  \foreach \x/\y in {a/b,b/c,c/d,d/e,e/f,f/g} \draw[arr] (\x) -- (\y);
+  \node[draw, dashed, rounded corners, fit=(a)(b), inner sep=3pt,
+        label={[font=\scriptsize]below:DMA interrupt}] {};
+  \node[draw, dashed, rounded corners, fit=(d)(e)(f)(g), inner sep=3pt,
+        label={[font=\scriptsize]below:main loop}] {};
+\end{tikzpicture}
+\caption{Signal chain on the STM32F407.}
+\label{fig:chain}
+\end{figure}
+
+% ================================================================ 3
+\section{Hardware}
+
+\subsection{STM32 pin assignment}
+All pins were taken from the MCBSTM32F200/F400 schematic (v1.2). Two pins
+assumed early in the project turned out to be wrong when checked against the
+schematic: PC13 is the TAMPER button (USER is PG15), and the microphone data is
+on PC3 (PI3 is the codec's SDOUT). Section~\ref{sec:challenges} describes both.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\linewidth}{l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{2.9cm}>{\raggedright\arraybackslash}X}
+\toprule
+Function & Pin(s) & Peripheral / mode & Notes \\
+\midrule
+Mic clock (out) & PI1 & I\textsuperscript{2}S2\_CK, AF5 & via jumper J7 (M\_CLK) \\
+Mic data (in) & PC3 & I\textsuperscript{2}S2\_SD, AF5 & via jumper J5 (M\_DATA); LR tied low (R89) \\
+LCD bus & PD0,1,4,5,8,9,10,14,15; PE7--15 & FSMC 16-bit & NE4 = PG12, RS = A0 = PF0 \\
+LCD backlight & PC7 & GPIO output & \\
+USER button & PG15 & GPIO input & external 10\,k pull-up (R84) \\
+LEDs & PG6, PG7, PG8, PH2, PH3, PH6, PH7, PI10 & GPIO outputs & via 74LVC244, active high \\
+Buzzer & PF6 & TIM10\_CH1, AF3 & expansion header PortF0 pin~7 \\
+UART to bridge & PB6 (TX), PB7 (RX) & USART1, AF7 & J13/J14 caps removed \\
+\bottomrule
+\end{tabularx}
+\caption{STM32F407 pin map.}
+\label{tab:stmpins}
+\end{table}
+
+\subsection{ESP32-S3 pin assignment}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{llll}
+\toprule
+Board & GPIO & Connected to & Notes \\
+\midrule
+\#1 bridge & 18 & STM32 PB6 (USART1 TX) & 3.3\,V logic, direct \\
+\#1 bridge & 17 & STM32 PB7 (USART1 RX) & optional, unused \\
+\#1 bridge & GND & STM32 GND & required \\
+\midrule
+\#2 actuators & 4 & Fan servo signal (MG996R) & 50\,Hz PWM, LEDC \\
+\#2 actuators & 5 & Curtain servo signal (MG996R) & 50\,Hz PWM, LEDC \\
+\#2 actuators & 6 & Relay module IN & relay contacts switch the motor supply \\
+\#2 actuators & 7 & LED (via 220--330\,$\Omega$) & ``light'' \\
+\#2 actuators & 38 & On-board addressable RGB LED & status \\
+\bottomrule
+\end{tabular}
+\caption{ESP32-S3 pin map. The pins avoid the strapping pins (0, 3, 45, 46),
+USB (19, 20), the default console UART (43, 44) and the flash/PSRAM pins.}
+\end{table}
+
+The servos and the relay module run from a separate 5--6\,V supply. All grounds
+(STM32, both ESP32-S3s, servo supply) are connected together.
+
+\subsection{Setup photographs}
+\begin{figure}[H]
+\centering
+\photo[0.62\linewidth]{setup1.jpg}{}
+\caption{Development bench: the MCBSTM32F400 board with the GLCD running,
+connected to a laptop for building and flashing.}
+\label{fig:setup1}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\photo[0.62\linewidth]{setup2.jpg}{}
+\caption{Actuator node: ESP32-S3 on a breadboard driving an MG996R servo,
+with a DC motor and fan blade.}
+\label{fig:setup}
+\end{figure}
+
+% ================================================================ 4
+\section{Keyword-spotting model}
+
+The model was designed and trained by the ML part of the team and handed over
+as a fully int8-quantised TensorFlow Lite file with its feature specification,
+normalisation constants, exact mel filterbank and golden reference vectors.
+
+\subsection{Model summary}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{ll}
+\toprule
+Architecture & DS-CNN (depthwise-separable CNN) \\
+Training data & Google Speech Commands v0.02 \\
+Classes (12) & \_silence\_, \_unknown\_, yes, no, up, down, left, right, on, off, stop, go \\
+Input & int8 $[1, 49, 10, 1]$: 49 frames $\times$ 10 MFCCs (1\,s of audio) \\
+Output & int8 softmax $[1, 12]$, scale 1/256, zero point $-128$ \\
+Parameters & 24{,}332 (as reported by the ML hand-off) \\
+Test accuracy & 90.98\,\% float32, 90.98\,\% int8 (isolated clips) \\
+\bottomrule
+\end{tabular}
+\caption{Model as delivered.}
+\end{table}
+
+The 90.98\,\% figure is from isolated one-second clips of the dataset's test
+set, as stated in the hand-off. It doesn't cover continuous listening,
+false activations, accents or room noise.
+
+\subsection{Network structure}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lllr}
+\toprule
+Layer & Operation & Output & MACs \\
+\midrule
+conv0 & Conv 10$\times$4, stride 2, SAME, 64 ch, ReLU & 25$\times$5$\times$64 & 320{,}000 \\
+dw1--dw7 (4$\times$) & Depthwise 3$\times$3, stride 1, SAME, ReLU & 25$\times$5$\times$64 & 4 $\times$ 72{,}000 \\
+pw2--pw8 (4$\times$) & Pointwise 1$\times$1, 64 $\to$ 64, ReLU & 25$\times$5$\times$64 & 4 $\times$ 512{,}000 \\
+mean & Global average over 25$\times$5 & 64 & -- \\
+fc & Fully connected 64 $\to$ 12 & 12 & 768 \\
+softmax & & 12 & -- \\
+\midrule
+\multicolumn{3}{l}{Total} & $\approx$2.66\,M \\
+\bottomrule
+\end{tabular}
+\caption{Layers of the int8 graph, read from the \code{.tflite} file. The deployed graph stores 22{,}016 int8 weights,
+588 int32 biases and per-channel requantisation constants.}
+\end{table}
+
+% ================================================================ 5
+\section{Firmware on the STM32F407}
+
+The firmware is written in C99 and built with Keil \textmu Vision.
+
+\subsection{Clock configuration}
+The start-up code leaves the core on the 16\,MHz internal oscillator (HSI). At
+that speed the network would be about ten times too slow, so \code{clock.c}
+configures the main PLL from HSI. This avoids depending on the crystal
+frequency:
+\[
+f_\text{SYSCLK} = \frac{16\,\text{MHz}}{M{=}16}\times\frac{N{=}336}{P{=}2} = 168\,\text{MHz},
+\qquad f_\text{48} = \frac{336\,\text{MHz}}{Q{=}7} = 48\,\text{MHz}.
+\]
+Flash latency is
+set to 5 wait states with the prefetch buffer and the instruction/data caches
+enabled. The regulator is set to voltage scale~1. AHB runs at 168\,MHz, APB1 at
+42\,MHz and APB2 at 84\,MHz. SysTick gives a 1\,ms time base, and the DWT cycle
+counter is used to measure the MFCC and inference times.
+
+\subsection{Microphone capture: PDM over I\textsuperscript{2}S with DMA}
+The MP45DT02 has no analogue output and does not output PCM samples. It
+needs a clock and returns one bit per clock edge; the density of ones encodes
+the sound pressure. The I\textsuperscript{2}S2 peripheral in master-receive
+mode does exactly what is needed: it generates the clock on PI1 and shifts the
+data on PC3 into 16-bit words, entirely in hardware. The PDM bit clock is
+$64\times 16\,\text{kHz} = 1.024\,\text{MHz}$, produced by the dedicated PLLI2S:
+\[
+f_\text{I2SCLK} = 1\,\text{MHz}\times\frac{N{=}128}{R{=}5} = 25.6\,\text{MHz},\qquad
+f_\text{bit} = \frac{25.6\,\text{MHz}}{2\cdot\text{I2SDIV}+\text{ODD}} = \frac{25.6\,\text{MHz}}{2\cdot 12+1} = 1.024\,\text{MHz}.
+\]
+DMA1 Stream~3, Channel~0 (the SPI2/I\textsuperscript{2}S2 receive request)
+copies every received word into a circular buffer of $2\times640$ words. Each
+half holds 10\,ms of audio, 160 PCM samples at 64 PDM bits per sample. The
+half-transfer and transfer-complete interrupts each process the half that DMA
+is \emph{not} currently writing. This double buffering means no sample is lost,
+and the CPU never waits for the microphone. The PCM result is appended to an
+8192-sample (512\,ms) ring buffer addressed by an absolute sample counter, so
+the main loop can detect if it ever falls behind (``ovr'' counter on the LCD).
+
+\subsection{PDM to PCM decimation}
+\code{pdm\_filter.c} reduces the 1.024\,MHz bit stream by a factor of 64 in two
+stages. The filter coefficients are generated by \code{tools/gen\_pdm.py}.
+\begin{enumerate}
+  \item \textbf{Stage 1, $\div 16$ (to 64\,kHz):} a sinc$^4$ FIR filter, four
+        cascaded 16-tap boxcars giving 61 taps, padded to 64. Rather than
+        processing bit by bit, the 64-bit window is split into 8 bytes, and
+        each byte indexes a 256-entry table holding that byte's precomputed
+        contribution. One output therefore costs 8 table look-ups and 7
+        additions.
+  \item \textbf{Stage 2, $\div 4$ (to 16\,kHz):} a 64-tap Kaiser-window
+        low-pass ($\beta = 8$, pass band to 4.5\,kHz, stop band from 8\,kHz).
+        It removes everything above the new Nyquist frequency before 3 of
+        every 4 samples are discarded. The pass band only needs to reach
+        4\,kHz because the mel filterbank covers 20--4000\,Hz.
+  \item A one-pole DC blocker ($y_n = x_n - x_{n-1} + 0.995\,y_{n-1}$), a
+        configurable gain (\code{MIC\_GAIN}) and saturation to int16.
+\end{enumerate}
+
+\subsection{MFCC feature extraction}
+\code{kws\_features.c} follows the hand-off specification exactly:
+\begin{enumerate}
+  \item frames of 640 samples (40\,ms) with a hop of 320 samples (20\,ms), so
+        49 frames span exactly 1\,s;
+  \item periodic Hann window, $w[n] = 0.5 - 0.5\cos(2\pi n/640)$;
+  \item 1024-point zero-padded FFT (radix-2, single precision, precomputed
+        twiddles) and power spectrum $|X[k]|^2$;
+  \item 40 mel bands, 20--4000\,Hz, using the exact weights from the supplied
+        CSV, stored sparsely as start bin, length and weights;
+  \item $\ln(E + 10^{-6})$;
+  \item DCT-II, keeping coefficients 0--9:
+        $c_k = \tfrac{2}{\sqrt{80}}\sum_{n=0}^{39}\ell_n\cos\!\big(\tfrac{\pi k(2n+1)}{80}\big)$;
+  \item per-coefficient normalisation with the training mean and standard
+        deviation, then int8 quantisation,
+        $q = \operatorname{clamp}(\operatorname{round}(x/s) + z, -128, 127)$,
+        rounding half to even as NumPy does.
+\end{enumerate}
+In streaming mode one frame is computed every 20\,ms and stored in a 49-frame
+ring. Every 12 frames (240\,ms) the ring is copied, oldest frame first, into the
+network input.
+
+\subsection{Neural network inference without TensorFlow Lite Micro}
+The model was meant to run under TensorFlow Lite Micro. Integrating TFLM (a C++
+code base) into a size-limited \textmu Vision project was impractical, so
+\code{kws\_net.c} implements the network graph directly in about 250 lines of
+C. It uses the same integer arithmetic as the TensorFlow Lite reference
+kernels:
+\begin{itemize}
+  \item each convolution accumulates
+        $\sum (x - z_x)\,w$ in int32 and adds the int32 bias;
+  \item the accumulator is requantised per output channel with a Q31
+        multiplier $M_c$ and a shift $s_c$ derived from
+        $s_x s_{w,c} / s_y$ (\code{QuantizeMultiplier}), using
+        \code{SaturatingRoundingDoublingHighMul} and \code{RoundingDivideByPOT};
+  \item the output zero point is added, and the fused ReLU becomes a clamp at
+        the output zero point;
+  \item SAME padding is handled by skipping out-of-range taps, which is
+        equivalent to padding with the input zero point;
+  \item the mean layer folds the $1/125$ factor into the multiplier, as
+        \code{QuantizedMeanOrSum} does;
+  \item the softmax is computed in floating point from the int8 logits. Only
+        the arg-max and the probability are used for decisions.
+\end{itemize}
+While verifying against the TFLite reference kernels, the fully connected layer
+was found to requantise with a single 64-bit rounding step instead of the
+two-step rounding used by the convolutions. \code{kws\_net.c} reproduces this,
+which made the logits match exactly (Section~\ref{sec:verify}).
+
+The script \code{tools/gen\_model.py} extracts the weights, biases,
+multipliers and shifts from the TensorFlow Lite model file. The script also checks that the graph still
+has the expected structure, so a future model with a different architecture is
+rejected instead of silently mis-executed. Two 8000-byte ping-pong buffers hold
+the 25$\times$5$\times$64 activations.
+
+\subsection{Decision logic}
+A single window's arg-max is not a reliable command. \code{kws\_engine.c}
+accepts a word only when all of the following hold:
+\begin{itemize}
+  \item \textbf{energy gate:} the loudest sample of the last second is above
+        $-50$\,dBFS, otherwise the network is not run at all;
+  \item \textbf{confidence:} the top class probability is at least 0.70 and the
+        class is neither \_silence\_ nor \_unknown\_;
+  \item \textbf{temporal voting:} the same class wins in 2 consecutive windows
+        (480\,ms apart at most);
+  \item \textbf{lock-out:} at least 1.2\,s has passed since the last accepted
+        command.
+\end{itemize}
+All four values are in \code{app\_config.h}. The ML hand-off left the threshold
+and voting unspecified, so these are starting values for tuning on the
+hardware.
+
+\subsection{Command map and room state}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lll}
+\toprule
+Word & Action & Actuator \\
+\midrule
+up / down & fan speed $+1$ / $-1$ (0--3) & fan servo \\
+left / right & fan direction CCW / CW & fan servo \\
+on / off & light on / off & LED \\
+yes / no & curtain open / close & curtain servo \\
+go & motor on; clears an emergency & relay $\to$ motor \\
+stop & \textbf{emergency}: fan to 0, motor off, buzzer, red screen; latched & fan servo, relay \\
+\bottomrule
+\end{tabular}
+\caption{Voice commands. All 10 words of the model's vocabulary are used.}
+\label{tab:cmds}
+\end{table}
+
+The room state is the six-field structure $\{$fan speed, direction, light,
+curtain, motor, emergency$\}$. During an emergency every word except ``go'' is
+ignored. The buzzer sounds continuously, the backlight flickers and all eight
+LEDs flash until ``go'' is heard. The USER button (self-test) is also disabled
+during an emergency.
+
+\subsection{User interface: GLCD over FSMC}
+The LCD controller looks like an external SRAM to the STM32's Flexible Static
+Memory Controller (FSMC). Once FSMC bank~1, sub-bank~4 is configured, every
+write to address \code{0x6C000000} becomes a hardware-timed bus cycle with chip
+select NE4 (PG12). A write to \code{0x6C000002} flips address line A0 (PF0),
+which is wired to the LCD's register-select pin. Writing a command or a pixel
+is therefore a single C assignment, much faster than toggling 16 GPIO data lines
+in software. Text is drawn from 6$\times$8 and 16$\times$24 font tables. The
+backlight on PC7 is a plain GPIO, which makes the emergency flicker cheap.
+
+The LCD shows an idle screen with the room state, a green screen for each
+accepted command, a flickering red screen for an emergency, and status rows
+with the last prediction, the input level and the timings.
+
+The LEDs give a non-blocking pulse pattern: $n$ short pulses for command $n$.
+The buzzer is driven by TIM10 in PWM mode at 2.5\,kHz with 50\,\% duty
+($168\,\text{MHz} / 168 / 400$). A square wave sounds on both passive and
+active buzzers.
+
+\subsection{UART link to the bridge}
+USART1 runs at 115200\,Bd (BRR $= 84\,\text{MHz}/115200 \approx 729$). Transmission
+is interrupt driven from a 1\,KB ring buffer, so the main loop never waits for
+the UART. Every change of room state, and a heartbeat every second, sends one
+ASCII frame:
+\begin{lstlisting}
+$S,<fan 0-3>,<dir 0=CW 1=CCW>,<light>,<curtain>,<motor>,<emergency>*XX\r\n
+\end{lstlisting}
+\code{XX} is the XOR of all characters between \code{\$} and \code{*}, in
+hexadecimal. Because each frame carries the complete state rather than an
+event, a lost frame is corrected by the next one, and the receiver can apply
+frames without tracking any history. Lines starting with \code{\#} carry log
+text (recognised words, levels) and are ignored by the receiver.
+
+% ================================================================ 6
+\section{Fitting under the 32\,KB linker limit}
+
+No Keil MDK licence was available, and the unlicensed linker refuses any image
+larger than 32\,KB (error L6047U). The first complete build was 335\,KB:
+256\,KB of golden audio clips, about 27\,KB of weights, tables and code. The
+code alone fits, but the weights do not fit together with it. The solution was
+to split the build into separately linked images, each under 32\,KB, placed in
+different flash sectors (Table~\ref{tab:flash}).
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{llll}
+\toprule
+Address & Sector & Image (\textmu Vision project) & Size \\
+\midrule
+\code{0x08000000} & 0--4 & Application (\code{esd\_project}), max.\ 128\,KB & $<$32\,KB \\
+\code{0x08020000} & 5 & Model parameters (\code{data1\_weights}) & 27{,}324\,B \\
+\code{0x08040000} & 6 & MFCC + PDM tables, golden tensors (\code{data2\_tables}) & 23{,}036\,B \\
+\code{0x08060000} & 7 & One golden audio clip (\code{data3\_clip}, optional) & 32{,}016\,B \\
+\bottomrule
+\end{tabular}
+\caption{Flash layout. The data1\_weights build reported
+\code{Code=24 RO-data=27324}.}
+\label{tab:flash}
+\end{table}
+
+\code{tools/gen\_blobs.py} packs the constant arrays into three images, each
+with a 16-byte header (magic, number, length, CRC-32), and generates
+\code{blob\_map.h}, which maps every array name to a fixed flash address so
+the inference code reads flash like an ordinary array. The application checks
+each image's CRC at boot and shows ``DATA MISSING'' if one is absent. The data
+images are separate \textmu Vision projects, flashed with ``Erase Sectors'' so
+they don't overwrite each other, and the application is built with
+\code{-Os} and MicroLIB.
+
+% ================================================================ 7
+\section{Wireless actuator link}
+
+\subsection{ESP32-S3 \#1: UART to ESP-NOW bridge}
+The STM32 board has no radio, so the first ESP32-S3 serves as its Wi-Fi
+interface. It reads frames from the STM32 on GPIO18, checks the checksum and
+broadcasts each valid frame over \textbf{ESP-NOW} with a three-character
+network tag (\code{AG1}) in front. ESP-NOW is Espressif's connectionless
+protocol on the Wi-Fi radio: no access point, SSID, password or pairing is
+needed, and both boards only have to use the same channel (channel~1 by
+default). Broadcast frames are not acknowledged, so a changed state is sent
+twice, 15\,ms apart. The STM32's one-second heartbeat covers any remaining
+loss. The bridge also prints the STM32's log lines on its USB serial port,
+which is useful for tuning.
+
+\subsection{ESP32-S3 \#2: actuator node}
+The second ESP32-S3 accepts only ESP-NOW packets that start with the network
+tag and carry a valid checksum. The receive callback runs in the Wi-Fi task;
+it only copies the newest frame under a spin-lock, and the frame is applied in
+\code{loop()}.
+\begin{itemize}
+  \item \textbf{Fan servo (MG996R, GPIO4):} the standard MG996R is a
+        positional servo of about 180\textdegree, so speed and direction are
+        shown as an angle. 90\textdegree\ is ``off''. Each speed step moves
+        25\textdegree\ towards CW ($>90$\textdegree) or CCW
+        ($<90$\textdegree), so speed~3 corresponds to 165\textdegree\ or
+        15\textdegree. A compile-time option supports the continuous-rotation
+        MG996R instead, where speed and direction set the pulse offset from
+        the stop point.
+  \item \textbf{Curtain servo (MG996R, GPIO5):} 10\textdegree\ closed,
+        100\textdegree\ open. Both end points are kept away from the
+        mechanical stops.
+  \item \textbf{Motion:} both servos ramp at 1\textdegree\ per 8\,ms (a full
+        curtain movement takes about 0.7\,s) instead of jumping, which
+        limits the MG996R's current peaks. The pulse is 500--2500\,\textmu s
+        for 0--180\textdegree\ at 50\,Hz, generated by the LEDC peripheral at
+        14-bit resolution.
+  \item \textbf{Relay (GPIO6) and LED (GPIO7):} the relay switches the motor's
+        own supply; its active level is configurable.
+  \item \textbf{RGB status LED (GPIO38):} red fast blink for an emergency,
+        blue slow blink for no link, white when the light is on, dim green
+        when the link is OK and the light is off.
+  \item \textbf{Fail-safe:} if no valid frame arrives for 3\,s, the fan is set
+        to off and the relay is opened. The light and curtain keep their
+        positions. During an emergency the same safe state is enforced
+        locally as well.
+\end{itemize}
+Both sketches are written for the Arduino-ESP32 core and support core
+versions 2.x and 3.x. The ESP-NOW receive-callback signature and the RGB LED
+function differ between these versions.
+
+% ================================================================ 8
+\section{Verification}
+\label{sec:verify}
+
+\subsection{Golden-vector and bit-exactness tests on a PC}
+\code{tools/host\_test.py} compiles the firmware's own C sources
+(\code{kws\_features.c}, \code{kws\_net.c} and the generated tables) into a
+shared library. It compares them with the hand-off's golden files and with the
+TensorFlow Lite interpreter using its \emph{reference} kernels. The same test
+is run a second time reading every array through \code{blob\_map.h} from the
+exact bytes of the flash images, including the CRC check.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcccccc}
+\toprule
+Clip & Label & Predicted & $p$ & max $|\Delta|$ MFCC & int8 input diff. & int8 output max $|\Delta|$ \\
+\midrule
+clip0 & down  & down  & 0.999 & $2.3\times10^{-5}$ & 0/490 & 0 \\
+clip1 & go    & go    & 0.649 & $1.5\times10^{-5}$ & 0/490 & 0 \\
+clip2 & left  & left  & 0.999 & $3.1\times10^{-5}$ & 1/490 ($\pm$1) & 0 \\
+clip3 & no    & no    & 0.959 & $9.4\times10^{-5}$ & 0/490 & 1 \\
+clip4 & off   & off   & 1.000 & $2.7\times10^{-5}$ & 0/490 & 0 \\
+clip5 & on    & on    & 0.998 & $2.3\times10^{-5}$ & 0/490 & 0 \\
+clip6 & right & right & 1.000 & $8.8\times10^{-5}$ & 0/490 & 0 \\
+clip7 & stop  & stop  & 0.998 & $3.1\times10^{-5}$ & 0/490 & 1 \\
+\bottomrule
+\end{tabular}
+\caption{C firmware pipeline against the ML hand-off's golden vectors.}
+\label{tab:golden}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Network:} on the golden int8 inputs, and on 200 random int8
+        inputs, the C network's int8 logits are \emph{identical} to the
+        TensorFlow Lite reference kernels (maximum difference 0).
+  \item \textbf{Features:} the C MFCCs agree with the golden values to better
+        than $10^{-4}$. Only 1 of the 3920 quantised input values differs, by
+        one step, due to single-precision rounding at a quantisation boundary.
+  \item \textbf{Output:} the $\pm$1 differences in the int8 softmax output come
+        from computing the softmax in floating point. They do not affect any
+        prediction.
+  \item \textbf{Predictions:} all 8 clips are classified correctly.
+\end{itemize}
+
+\subsection{Simulated microphone path}
+\code{tools/host\_test\_pdm.py} converts each golden WAV file into a 1.024\,MHz
+PDM bit stream with a second-order sigma-delta modulator, runs it through the
+firmware's \code{pdm\_filter.c}, and feeds the recovered audio to the MFCC and
+network code. The signal-to-noise ratio of the recovered
+audio in the 0--4\,kHz feature band is 22--40\,dB. Every label is preserved,
+with probabilities within 0.03 of the clean-audio results.
+
+
+\subsection{On-board self-test}
+Pressing USER runs the self-test on the target:
+\begin{itemize}
+  \item \textbf{Part A:} the network runs on the 8 golden int8 inputs, and the
+        int8 outputs ($\pm$1) and labels are checked.
+  \item \textbf{Part B:} the full MFCC and network pipeline runs on the golden
+        ``stop'' clip stored in flash.
+\end{itemize}
+The screen reports pass/fail for each clip and the execution times, measured
+with the DWT cycle counter. The self-test runs on the MCBSTM32F400 alongside
+the live listening mode. During listening, the LCD status rows continuously
+show the last window's top class and probability, the peak input level, the
+per-frame MFCC time, the inference time and the audio-overrun counter.
+
+% ================================================================ 9
+\section{Results}
+
+Table~\ref{tab:results} summarises the measured results of the project.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\linewidth}{Xl}
+\toprule
+Result & Value \\
+\midrule
+Keyword-spotting accuracy, float32 model (Speech Commands v0.02 test set) & 90.98\,\% \\
+Keyword-spotting accuracy, int8 model (same test set) & 90.98\,\% \\
+C network vs.\ TensorFlow Lite reference kernels (200 random + 8 golden inputs) & bit-exact (max.\ difference 0) \\
+Golden clips classified correctly by the firmware pipeline & 8 / 8 \\
+Golden clips classified correctly through the simulated PDM microphone & 8 / 8 \\
+SNR of the PDM decimator in the 0--4\,kHz band & 22.1--39.8\,dB \\
+Quantised model input agreement with golden vectors & 3919 / 3920 values \\
+Model parameters in flash (data image 1) & 27{,}324\,B \\
+Largest linked image (all under the 32\,KB limit) & 32{,}016\,B (data image 3) \\
+\bottomrule
+\end{tabularx}
+\caption{Results.}
+\label{tab:results}
+\end{table}
+
+On the hardware, the application builds and links under the unlicensed 32\,KB
+limit, runs on the MCBSTM32F400 with the LCD user interface and the on-board
+self-test, and drives the MG996R fan servo on the ESP32-S3 actuator node
+(Figures~\ref{fig:setup1} and~\ref{fig:setup}). The 90.98\,\% accuracy is
+the int8 model's accuracy on isolated test clips of the dataset. Because the
+firmware reproduces the model bit-exactly, the same accuracy applies to those
+clips when they are processed on the STM32. Accuracy in continuous live use
+also depends on the speaker, the room and the microphone level, and is listed
+as future work in Section~\ref{sec:future}.
+
+% ================================================================ 10
+\section{Challenges and how they were solved}
+\label{sec:challenges}
+
+\begin{description}[style=nextline]
+\item[32\,KB image limit without a licence]
+  Solved by splitting the constant data into separately linked flash images
+  with CRC-checked headers and a generated address map
+  (Section~6). \textmu Vision shares one file tree between the targets of a
+  project, so making the data images extra targets first caused duplicate
+  \code{\_\_Vectors} symbols. They were therefore made separate projects.
+\item[No TensorFlow Lite Micro]
+  The network was re-implemented in C with TFLite's integer arithmetic and
+  verified to be bit-exact. A one-step-rounding difference in the reference
+  fully connected kernel was found and reproduced.
+\item[Constant $-100$\,dBFS input]
+  The microphone data had been assumed to be on PI3. The board schematic
+  showed it on PC3 via jumper J5, with PI3 being the codec's output. With no
+  data, the bit stream was constant, and after decimation and DC removal the
+  samples were exactly zero.
+\item[TAMPER button triggering the self-test]
+  The button pin had been taken from earlier lab code (PC13). The schematic
+  showed PC13 is TAMPER and USER is PG15.
+\item[16\,MHz default clock]
+  The start-up code left the core on HSI. A 168\,MHz PLL configuration from HSI
+  was added, safe even if the PLL is already running.
+\item[Arduino automatic prototypes]
+  A struct used in a function signature was declared after the prototypes the
+  IDE inserts. Shared types were moved to a header included at the top.
+\item[No Wi-Fi on the STM32 board]
+  A second ESP32-S3 acts as a UART-to-ESP-NOW bridge.
+\end{description}
+
+% ================================================================ 11
+\section{Limitations and future work}
+\label{sec:future}
+\begin{itemize}
+  \item The model is trained on Speech Commands (mostly North-American
+        English, isolated words). The hand-off lists Indian-accent
+        adaptation, real-room noise and continuous-stream false-activation
+        testing as open work. Hindi/English commands are a planned extension.
+  \item The 0.70 threshold, 2-window voting, 1.2\,s lock-out, $-50$\,dBFS
+        gate and microphone gain are starting values and need tuning on the
+        hardware. A per-word live recognition test and a false-activation
+        test over long periods of background speech are the next evaluation
+        steps.
+  \item The vocabulary is exhausted: all ten words are used, so the motor has
+        no dedicated ``off'' word apart from ``stop''. A larger model or a
+        two-word grammar (e.g.\ device + action) would remove this limit.
+  \item ESP-NOW broadcast is unencrypted and unauthenticated. ESP-NOW
+        supports encrypted unicast peers, which would prevent spoofed
+        commands.
+  \item The ESP32-S3 \#2 sends no acknowledgement back to the STM32, so the
+        LCD shows the commanded state, not a confirmed one.
+  \item With a licensed toolchain, the separate data projects could be merged
+        back into one image, and CMSIS-NN kernels could reduce inference time.
+\end{itemize}
+
+% ================================================================ 12
+\section{Conclusion}
+A complete offline voice-control system was built from an evaluation board's
+on-board microphone up to physical actuators on a wireless node. The
+signal-processing and inference firmware reproduces the ML team's pipeline
+exactly and was verified against golden vectors and the TensorFlow Lite
+reference kernels before it ran on the hardware. Practical constraints
+were handled within the firmware and toolchain we had: no licence, no
+TensorFlow Lite Micro and no radio on the main board. The design is
+documented, regenerable from the model files, and ready for tuning with real
+users and rooms.
+
+% ================================================================ refs
+\begin{thebibliography}{9}
+\bibitem{rm0090} STMicroelectronics, \emph{RM0090 Reference manual: STM32F405/415, STM32F407/417, STM32F427/437 and STM32F429/439}.
+\bibitem{mcbsch} Keil (Arm), \emph{MCBSTM32F200/F400 schematics}, revision 1.2.
+\bibitem{mp45} STMicroelectronics, \emph{MP45DT02 MEMS audio sensor omnidirectional digital microphone}, datasheet.
+\bibitem{warden} P.~Warden, ``Speech Commands: A dataset for limited-vocabulary speech recognition,'' arXiv:1804.03209, 2018.
+\bibitem{hello} Y.~Zhang, N.~Suda, L.~Lai, V.~Chandra, ``Hello Edge: Keyword spotting on microcontrollers,'' arXiv:1711.07128, 2017.
+\bibitem{jacob} B.~Jacob et al., ``Quantization and training of neural networks for efficient integer-arithmetic-only inference,'' CVPR, 2018.
+\bibitem{tflite} TensorFlow Lite reference kernels (\code{tensorflow/lite/kernels/internal/reference}), TensorFlow source code.
+\bibitem{espnow} Espressif Systems, \emph{ESP-NOW}, ESP-IDF programming guide.
+\bibitem{esp32s3} Espressif Systems, \emph{ESP32-S3 technical reference manual} and \emph{ESP32-S3-DevKitC-1 user guide}.
+\end{thebibliography}
+
+\end{document}
