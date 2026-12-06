@@ -1,11 +1,10 @@
-/* kws_net.c - see kws_net.h */
 #include <math.h>
 #include <stdint.h>
 
-/* round half to even (same as numpy / lrintf) without needing lrintf */
+// round half to even like numpy, without needing lrintf (microlib)
 static int32_t round_even(float x)
 {
-    volatile float r = x + 12582912.0f;        /* 1.5 * 2^23 */
+    volatile float r = x + 12582912.0f;
     return (int32_t)(r - 12582912.0f);
 }
 #include "kws_net.h"
@@ -16,7 +15,7 @@ const char *const kws_labels[KWS_CLASSES] = {
     "left", "right", "on", "off", "stop", "go"
 };
 
-#define OH   25            /* activation map after conv0: 25 x 5 x 64 */
+#define OH   25
 #define OW   5
 #define CH   64
 #define ACT_SIZE (OH * OW * CH)
@@ -24,8 +23,8 @@ const char *const kws_labels[KWS_CLASSES] = {
 static int8_t buf_a[ACT_SIZE];
 static int8_t buf_b[ACT_SIZE];
 
-/* ------------------------- TFLite fixed-point helpers ---------------------- */
-static int32_t sat_rdh_mul(int32_t a, int32_t b)          /* SaturatingRoundingDoublingHighMul */
+// fixed point helpers, same as tflite's reference kernels so the output is bit exact
+static int32_t sat_rdh_mul(int32_t a, int32_t b)
 {
     int64_t ab;
     int32_t nudge;
@@ -35,7 +34,7 @@ static int32_t sat_rdh_mul(int32_t a, int32_t b)          /* SaturatingRoundingD
     return (int32_t)((ab + nudge) / (1LL << 31));
 }
 
-static int32_t rdiv_pot(int32_t x, int exponent)          /* RoundingDivideByPOT */
+static int32_t rdiv_pot(int32_t x, int exponent)
 {
     int32_t mask, remainder, threshold;
     if (exponent == 0) return x;
@@ -45,12 +44,8 @@ static int32_t rdiv_pot(int32_t x, int exponent)          /* RoundingDivideByPOT
     return (x >> exponent) + ((remainder > threshold) ? 1 : 0);
 }
 
-/* MultiplyByQuantizedMultiplier, two flavours:
-   mbqm()        - classic double rounding (TFLite conv / depthwise / mean)
-   mbqm_single() - single 64-bit rounding step.  The TFLite build used to check
-                   this code (ai-edge-litert, REFERENCE kernels) requantises the
-                   FULLY_CONNECTED output this way; using it there makes the C
-                   logits match TFLite bit for bit (tools/host_test.py).       */
+// tflite's FC layer rounds in one step, the convs round twice (mbqm below).
+// had to match this to get identical logits
 static int32_t mbqm_single(int32_t x, int32_t mult, int shift)
 {
     int total = 31 - shift;
@@ -72,10 +67,9 @@ static int8_t requant(int32_t acc, int32_t mult, int shift, int32_t zp, int32_t 
     return (int8_t)acc;
 }
 
-/* ---------------- conv0: [49][10][1] -> [25][5][64], 10x4, stride 2, SAME --- */
 static void conv0(const int8_t *in, int8_t *out)
 {
-    const int IH = 49, IW = 10, KH = 10, KW = 4, PT = 4, PL = 1;  /* SAME pads */
+    const int IH = 49, IW = 10, KH = 10, KW = 4, PT = 4, PL = 1;   // SAME padding: 4 rows top, 1 col left
     int oy, ox, oc, ky, kx;
     for (oy = 0; oy < OH; oy++) {
         for (ox = 0; ox < OW; ox++) {
@@ -99,7 +93,6 @@ static void conv0(const int8_t *in, int8_t *out)
     }
 }
 
-/* ---------------- depthwise 3x3, stride 1, SAME (pad 1) -------------------- */
 static void dwconv(const int8_t *in, int8_t *out, const int8_t *w, const int32_t *b,
                    const int32_t *mult, const int8_t *shift,
                    int32_t in_zp, int32_t out_zp, int32_t lo, int32_t hi)
@@ -124,7 +117,6 @@ static void dwconv(const int8_t *in, int8_t *out, const int8_t *w, const int32_t
     }
 }
 
-/* ---------------- pointwise 1x1 (64 -> 64) --------------------------------- */
 static void pwconv(const int8_t *in, int8_t *out, const int8_t *w, const int32_t *b,
                    const int32_t *mult, const int8_t *shift,
                    int32_t in_zp, int32_t out_zp, int32_t lo, int32_t hi)
@@ -142,12 +134,10 @@ static void pwconv(const int8_t *in, int8_t *out, const int8_t *w, const int32_t
     }
 }
 
-/* ---------------- global average pool (TFLite int8 MEAN over H,W) ----------
-   Same as reference_ops::QuantizedMeanOrSum: the 1/n factor is folded into the
-   multiplier as (mult << s) / n with s = floor(log2 n), shift becomes shift - s. */
+// avg pool over 25x5. the 1/125 is folded into the multiplier like QuantizedMeanOrSum
 static void mean_hw(const int8_t *in, int8_t *out)
 {
-    const int32_t n = OH * OW;                       /* 125 -> s = 6 */
+    const int32_t n = OH * OW;
     int s = 0, c, p;
     int32_t mult;
     while ((2 << s) <= n) s++;
@@ -164,7 +154,6 @@ static void mean_hw(const int8_t *in, int8_t *out)
     }
 }
 
-/* ---------------- fully connected 64 -> 12 --------------------------------- */
 static void fc(const int8_t *in, int8_t *out)
 {
     int o, i;
@@ -196,6 +185,7 @@ void kws_net_run(const int8_t *in, int8_t *logits)
     fc(pooled, logits);
 }
 
+// softmax in float, only used for the argmax/probability
 void kws_softmax(const int8_t *logits, float *prob, int8_t *q)
 {
     float mx = -1e30f, sum = 0.0f;

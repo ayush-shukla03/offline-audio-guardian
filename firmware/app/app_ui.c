@@ -1,16 +1,3 @@
-/* app_ui.c - room state and what the screen / LEDs / buzzer show
- *
- *   up / down     fan speed +1 / -1 (0..FAN_MAX)
- *   left / right  fan direction CCW / CW
- *   on / off      light on / off
- *   yes / no      curtain open / close
- *   stop          EMERGENCY: red screen, flicker, LEDs flashing, buzzer ON,
- *                 fan speed -> 0, motor relay OFF.  Latched: every other word
- *                 is ignored until "go".
- *   go            clears the emergency (buzzer off) and switches the motor
- *                 relay ON.  Also starts the motor when there is no emergency.
- * The state goes to the ESP32-S3 over USART1 (app/uart_link.c, sent by main.c).
- */
 #include <stdio.h>
 #include <string.h>
 #include "stm32f4xx.h"
@@ -33,13 +20,11 @@ static const char *const cmd_name[CMD_COUNT] = {
     [CMD_GO]            = "GO: MOTOR ON",
 };
 
-/* ------------------------------- room state -------------------------------- */
-static room_t room;                 /* all zero at boot: everything off, CW */
+static room_t room;
 
 const room_t *ui_room(void) { return &room; }
 int ui_emergency(void) { return room.emergency; }
 
-/* --------------------------------- LEDs ------------------------------------ */
 static GPIO_TypeDef *const led_port[LED_COUNT] = LED_PORTS_INIT;
 static const uint8_t       led_pin [LED_COUNT] = LED_PINS_INIT;
 
@@ -53,7 +38,6 @@ static void led_write(uint8_t on)
     }
 }
 
-/* non-blocking pulse engine: n short pulses = "command registered" */
 #define PULSE_MS  120
 #define PAUSE_MS  600
 static uint8_t  pat_pulses, pat_left, pat_repeat, pat_on;
@@ -66,12 +50,13 @@ static void led_pattern_start(uint8_t pulses, uint8_t repeat, uint32_t now)
     led_write(0);
 }
 
+// non-blocking so the audio side never stalls
 static void led_pattern_tick(uint32_t now)
 {
     if (pat_pulses == 0 || (int32_t)(now - pat_next) < 0) return;
 
     if (!pat_on) {
-        if (pat_left == 0) {                       /* sequence finished */
+        if (pat_left == 0) {
             if (!pat_repeat) { pat_pulses = 0; return; }
             pat_left = pat_pulses;
             pat_next = now + PAUSE_MS;
@@ -84,15 +69,13 @@ static void led_pattern_tick(uint32_t now)
     }
 }
 
-/* ------------------------------- backlight --------------------------------- */
 static void backlight(uint8_t on)
 {
     LCD_BL_PORT->BSRR = on ? (1UL << LCD_BL_PIN)
                            : (1UL << (LCD_BL_PIN + 16));
 }
 
-/* --------------------------------- screen ---------------------------------- */
-static uint16_t cur_bg = White, cur_fg = Black;     /* colours of the current screen */
+static uint16_t cur_bg = White, cur_fg = Black;
 
 static void draw_centered(unsigned ln, const char *s, uint16_t fg, uint16_t bg)
 {
@@ -100,7 +83,7 @@ static void draw_centered(unsigned ln, const char *s, uint16_t fg, uint16_t bg)
     unsigned len = strlen(s), col, i;
     if (len > 20) len = 20;
     col = (20 - len) / 2;
-    for (i = 0; i < 20; i++) buf[i] = ' ';                /* clear the whole line */
+    for (i = 0; i < 20; i++) buf[i] = ' ';
     memcpy(&buf[col], s, len);
     buf[20] = 0;
     GLCD_SetTextColor(fg);
@@ -108,7 +91,7 @@ static void draw_centered(unsigned ln, const char *s, uint16_t fg, uint16_t bg)
     GLCD_DisplayString(ln, 0, 1, (unsigned char *)buf);
 }
 
-static void draw_room(void)                              /* big-font lines 3..6 */
+static void draw_room(void)
 {
     char s[21];
     snprintf(s, sizeof s, "LIGHT   : %s", room.light ? "ON" : "OFF");
@@ -144,8 +127,8 @@ void ui_init(void)
         RCC->AHB1ENR |= GPIO_CLK_BIT(led_port[i]);
         (void)RCC->AHB1ENR;
         led_port[i]->MODER &= ~(3UL << (2 * p));
-        led_port[i]->MODER |=  (1UL << (2 * p));          /* output */
-        led_port[i]->OTYPER &= ~(1UL << p);               /* push-pull */
+        led_port[i]->MODER |=  (1UL << (2 * p));
+        led_port[i]->OTYPER &= ~(1UL << p);
     }
     buzzer_init();
     ui_show_idle();
@@ -164,7 +147,7 @@ void ui_show_command(cmd_t c, uint32_t now_ms)
 {
     if (c <= CMD_NONE || c >= CMD_COUNT) return;
 
-    if (room.emergency && c != CMD_GO) return;      /* latched: only "go" clears it */
+    if (room.emergency && c != CMD_GO) return;   // stop latches, only go gets us out
 
     switch (c) {
     case CMD_FAN_UP:        if (room.fan_speed < FAN_MAX) room.fan_speed++; break;
@@ -177,17 +160,17 @@ void ui_show_command(cmd_t c, uint32_t now_ms)
     case CMD_CURTAIN_CLOSE: room.curtain_open = 0; break;
     case CMD_STOP:
         room.emergency = 1;
-        room.fan_speed = 0;                               /* fan stops        */
-        room.motor = 0;                                   /* relay opens      */
+        room.fan_speed = 0;
+        room.motor = 0;
         cur_bg = Red; cur_fg = White;
         GLCD_Clear(Red);
         draw_centered(2, "EMERGENCY", White, Red);
         draw_centered(4, "FAN + MOTOR STOPPED", White, Red);
         draw_centered(6, "SAY \"GO\" TO CLEAR", White, Red);
-        buzzer_set(1);                                    /* on until "go" */
+        buzzer_set(1);   // stays on until go
         flick_on = 1;
         flick_next = now_ms + FLICKER_MS;
-        led_pattern_start(1, 1, now_ms);                  /* all LEDs flashing */
+        led_pattern_start(1, 1, now_ms);
         return;
     case CMD_GO:
         if (room.emergency) {
@@ -199,27 +182,25 @@ void ui_show_command(cmd_t c, uint32_t now_ms)
     default: break;
     }
 
-    /* normal command: green screen with the command and the room state */
     cur_bg = Green; cur_fg = Black;
     GLCD_Clear(Green);
     draw_centered(1, cmd_name[c], Black, Green);
     draw_centered(2, "COMMAND REGISTERED", Black, Green);
     draw_room();
-    led_pattern_start((uint8_t)c, 0, now_ms);            /* c short pulses */
+    led_pattern_start((uint8_t)c, 0, now_ms);
 }
 
 void ui_tick(uint32_t now_ms)
 {
     if (room.emergency && (int32_t)(now_ms - flick_next) >= 0) {
         flick_on = !flick_on;
-        backlight(flick_on);                              /* flicker via backlight */
+        backlight(flick_on);   // flicker the backlight instead of redrawing the whole screen
         flick_next = now_ms + FLICKER_MS;
     }
     led_pattern_tick(now_ms);
 }
 
-/* ------------------------------ small text --------------------------------- */
-static void pad_line(char *dst, const char *s)      /* 53 chars, space padded */
+static void pad_line(char *dst, const char *s)
 {
     unsigned i = 0;
     for (; s[i] && i < 53; i++) dst[i] = s[i];

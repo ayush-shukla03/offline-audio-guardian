@@ -1,4 +1,3 @@
-/* selftest.c - see selftest.h */
 #include <stdio.h>
 #include "selftest.h"
 #include "blob_map.h"
@@ -36,6 +35,7 @@ int selftest_run(void)
         int best, maxdiff, ok;
 
         t0 = cycles_now();
+        // part A: net only, golden int8 inputs
         kws_net_run(golden_in[i], logits);
         kws_softmax(logits, prob, out);
         net_us = cycles_to_us(cycles_now() - t0);
@@ -63,6 +63,7 @@ int selftest_run(void)
         uint32_t feat_us;
 
         t0 = cycles_now();
+        // part B: full mfcc + net on the stored clip
         kws_features_clip(golden_clip_pcm, 0, q);
         feat_us = cycles_to_us(cycles_now() - t0);
         for (k = 0; k < KWS_NFRAMES * KWS_NMFCC; k++) {

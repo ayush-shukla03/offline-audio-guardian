@@ -1,9 +1,9 @@
-/* blobs.c - see blobs.h */
 #include <stdint.h>
 #include "blob_map.h"
 #include "blobs.h"
 
-static uint32_t crc32(const uint8_t *p, uint32_t n)      /* same as zlib.crc32 */
+// same polynomial as python zlib.crc32
+static uint32_t crc32(const uint8_t *p, uint32_t n)
 {
     uint32_t c = 0xFFFFFFFFu, k;
     while (n--) {

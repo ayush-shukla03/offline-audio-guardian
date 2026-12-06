@@ -1,19 +1,6 @@
 #!/usr/bin/env python3
-"""Host-side check of the firmware C code against the ML hand-off golden vectors.
-
-Builds kws/*.c into a shared library with the host gcc and, for every golden
-clip, compares:
-  1. raw MFCC            (C float pipeline  vs  golden mfcc_raw)
-  2. int8 model input    (C                 vs  golden model_input_int8)
-  3. int8 logits         (C net on golden input  vs  TFLite REFERENCE kernels)
-  4. int8 softmax output (C                 vs  golden model_output_int8)
-Also runs the C net on random inputs vs TFLite reference to prove bit-exactness.
-
-Usage: python3 host_test.py <project dir> [blob]
-  default: data from kws_weights.c / kws_tables.c       (-DKWS_HOST_ARRAYS)
-  blob   : data read through app/blob_map.h from data/blob*.c, i.e. exactly the
-           byte images the Data* targets flash (-DBLOB_HOST)
-"""
+# checks the firmware C code against the golden vectors and tflite's reference kernels
+# usage: python3 host_test.py <project dir> [blob]
 import sys, os, json, ctypes, subprocess, tempfile, wave
 import numpy as np
 from ai_edge_litert.interpreter import Interpreter, OpResolverType
@@ -58,7 +45,7 @@ model = os.path.join(proj, "ml_handoff", "kws_int8.tflite")
 ref = Interpreter(model_path=model, experimental_op_resolver_type=OpResolverType.BUILTIN_REF,
                   experimental_preserve_all_tensors=True)
 ref.allocate_tensors()
-LOGITS_T = 32   # FC output tensor index (see tools/gen_model.py dump)
+LOGITS_T = 32
 
 def ref_net(q):
     ref.set_tensor(ref.get_input_details()[0]["index"], q.reshape(1, 49, 10, 1).astype(np.int8))
@@ -72,7 +59,6 @@ if BLOB:
     print("blob_ok(1..3) = 1")
 labels = [l.strip() for l in open(os.path.join(proj, "ml_handoff", "labels.txt")) if l.strip()]
 
-# --- bit-exactness of the network on random inputs
 rng = np.random.default_rng(0)
 worst = 0
 for _ in range(200):

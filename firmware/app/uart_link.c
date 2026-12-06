@@ -1,8 +1,3 @@
-/* uart_link.c - see uart_link.h
- * USART1 is on APB2 (84 MHz).  BRR = 84 MHz / 115200 = 729 (oversampling 16).
- * Transmit is interrupt driven from a ring buffer, so the main loop never
- * waits for the UART.  If the ring is full the line is dropped.
- */
 #include <stdio.h>
 #include "stm32f4xx.h"
 #include "board_pins.h"
@@ -10,7 +5,7 @@
 
 #define TX_RING 1024u
 static char tx_buf[TX_RING];
-static volatile uint32_t tx_head, tx_tail;      /* head: next write, tail: next send */
+static volatile uint32_t tx_head, tx_tail;
 
 static void gpio_af7(GPIO_TypeDef *port, uint32_t pin, int pullup)
 {
@@ -34,10 +29,10 @@ void link_init(void)
     USART1->CR1 = 0;
     USART1->CR2 = 0;
     USART1->CR3 = 0;
-    USART1->BRR = (84000000U + LINK_BAUD / 2U) / LINK_BAUD;
+    USART1->BRR = (84000000U + LINK_BAUD / 2U) / LINK_BAUD;   // 84MHz / 115200
     USART1->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE;
 
-    NVIC_SetPriority(USART1_IRQn, 3);          /* below the mic DMA (1) */
+    NVIC_SetPriority(USART1_IRQn, 3);
     NVIC_EnableIRQ(USART1_IRQn);
 }
 
@@ -45,10 +40,10 @@ static void put_str(const char *s)
 {
     uint32_t n = 0, head = tx_head, i;
     while (s[n]) n++;
-    if (TX_RING - 1u - (head - tx_tail) < n) return;        /* no room: drop line */
+    if (TX_RING - 1u - (head - tx_tail) < n) return;   // ring full, just drop the line
     for (i = 0; i < n; i++) tx_buf[(head + i) & (TX_RING - 1u)] = s[i];
     tx_head = head + n;
-    USART1->CR1 |= USART_CR1_TXEIE;                          /* start/continue sending */
+    USART1->CR1 |= USART_CR1_TXEIE;
 }
 
 void USART1_IRQHandler(void)
@@ -62,7 +57,7 @@ void USART1_IRQHandler(void)
         }
     }
     if (USART1->SR & (USART_SR_RXNE | USART_SR_ORE))
-        (void)USART1->DR;                                     /* nothing is received yet */
+        (void)USART1->DR;
 }
 
 void link_send_state(const room_t *r)
@@ -72,7 +67,7 @@ void link_send_state(const room_t *r)
     uint8_t x = 0;
     snprintf(body, sizeof body, "S,%u,%u,%u,%u,%u,%u", r->fan_speed, r->fan_ccw, r->light,
              r->curtain_open, r->motor, r->emergency);
-    for (i = 0; body[i]; i++) x ^= (uint8_t)body[i];
+    for (i = 0; body[i]; i++) x ^= (uint8_t)body[i];   // nmea style xor checksum
     snprintf(line, sizeof line, "$%s*%02X\r\n", body, x);
     put_str(line);
 }

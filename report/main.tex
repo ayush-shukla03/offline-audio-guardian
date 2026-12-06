@@ -28,6 +28,7 @@
 \newcommand{\eventname}{EEE G512 / VLSI Design Contest}
 \newcommand{\institute}{BITS Pilani, K.K. Birla Goa Campus}
 \newcommand{\reportdate}{\today}
+\newcommand{\repourl}{https://github.com/ayush-shukla03/offline-audio-guardian}
 % ------------------------------------------------------------------------
 
 \newcommand{\fillin}[1]{\colorbox{yellow!40}{\textsf{\small #1}}}
@@ -82,6 +83,8 @@ Udyan Mishra
 {\large \institute\par}
 \vspace{0.2cm}
 {\large \reportdate\par}
+\vspace{0.3cm}
+{\small Source code: \url{\repourl}\par}
 \end{titlepage}
 
 % ================================================================ abstract
@@ -141,18 +144,6 @@ fraction of a second, with no audio ever leaving the device.
   \item Build everything with the tools available to us: Keil \textmu Vision
         without a licence, i.e.\ with a 32\,KB linker image limit.
 \end{enumerate}
-
-\subsection{Summary of the result}
-The final system has three nodes (Figure~\ref{fig:arch}):
-\begin{itemize}
-  \item the \textbf{STM32F407} board, which captures audio, extracts features,
-        runs the network, makes the decision, drives the LCD, LEDs and buzzer,
-        and sends the room state over UART;
-  \item \textbf{ESP32-S3 \#1}, a UART-to-Wi-Fi bridge (the STM32 board has no
-        radio), which broadcasts the state with ESP-NOW;
-  \item \textbf{ESP32-S3 \#2}, which receives the state and drives the
-        actuators.
-\end{itemize}
 
 % ================================================================ 2
 \section{System architecture}
@@ -273,7 +264,7 @@ The servos and the relay module run from a separate 5--6\,V supply. All grounds
 \subsection{Setup photographs}
 \begin{figure}[H]
 \centering
-\photo[0.62\linewidth]{setup1.jpg}{}
+\photo[0.6\linewidth]{setup1.jpg}{}
 \caption{Development bench: the MCBSTM32F400 board with the GLCD running,
 connected to a laptop for building and flashing.}
 \label{fig:setup1}
@@ -281,7 +272,7 @@ connected to a laptop for building and flashing.}
 
 \begin{figure}[H]
 \centering
-\photo[0.62\linewidth]{setup2.jpg}{}
+\photo[0.6\linewidth]{setup2.jpg}{}
 \caption{Actuator node: ESP32-S3 on a breadboard driving an MG996R servo,
 with a DC motor and fan blade.}
 \label{fig:setup}
@@ -780,6 +771,29 @@ as future work in Section~\ref{sec:future}.
         back into one image, and CMSIS-NN kernels could reduce inference time.
 \end{itemize}
 
+% ================================================================ contributions
+\section{Team contributions}
+The work was split equally between the five team members, one subsystem each.
+The source code, Keil projects, ESP32-S3 sketches, model files and this report
+are in the project repository: \url{\repourl}.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{2.9cm}>{\raggedright\arraybackslash}p{3.2cm}X}
+\toprule
+Member & Role & Responsibilities \\
+\midrule
+Ayush Shukla & ML model and dataset & DS-CNN training on Speech Commands, int8 quantisation, feature specification (MFCC parameters, normalisation, mel filterbank), golden reference vectors, accuracy evaluation \\
+Harman Kishnadwala & Audio front end and DSP & Microphone interfacing (I\textsuperscript{2}S2, PLLI2S clocking, DMA double buffering), PDM-to-PCM decimation filter, MFCC implementation on the STM32, simulated-microphone test \\
+Prashanth Kannan & Inference engine and memory & int8 DS-CNN in C with TFLite integer arithmetic, bit-exact verification against TFLite, on-board self-test, flash data images and CRC check for the 32\,KB limit, generator scripts \\
+Shashank Sadashiv & STM32 application and board bring-up & 168\,MHz clock set-up, decision logic, GLCD user interface over FSMC, LEDs, buzzer, buttons, Keil \textmu Vision projects, pin debugging from the schematic \\
+Udyan Mishra & Wireless link and actuators & USART1 link and state protocol, ESP32-S3 UART-to-ESP-NOW bridge, actuator node (MG996R servos, relay and motor, LED, RGB status LED), fail-safe logic, power and wiring of the demo set-up \\
+\bottomrule
+\end{tabularx}
+\caption{Team roles. All members contributed to their report sections, testing and the demonstration.}
+\end{table}
+
 % ================================================================ 12
 \section{Conclusion}
 A complete offline voice-control system was built from an evaluation board's
@@ -793,7 +807,9 @@ documented, regenerable from the model files, and ready for tuning with real
 users and rooms.
 
 % ================================================================ refs
+{\small
 \begin{thebibliography}{9}
+\setlength{\itemsep}{0pt}
 \bibitem{rm0090} STMicroelectronics, \emph{RM0090 Reference manual: STM32F405/415, STM32F407/417, STM32F427/437 and STM32F429/439}.
 \bibitem{mcbsch} Keil (Arm), \emph{MCBSTM32F200/F400 schematics}, revision 1.2.
 \bibitem{mp45} STMicroelectronics, \emph{MP45DT02 MEMS audio sensor omnidirectional digital microphone}, datasheet.
@@ -802,7 +818,7 @@ users and rooms.
 \bibitem{jacob} B.~Jacob et al., ``Quantization and training of neural networks for efficient integer-arithmetic-only inference,'' CVPR, 2018.
 \bibitem{tflite} TensorFlow Lite reference kernels (\code{tensorflow/lite/kernels/internal/reference}), TensorFlow source code.
 \bibitem{espnow} Espressif Systems, \emph{ESP-NOW}, ESP-IDF programming guide.
-\bibitem{esp32s3} Espressif Systems, \emph{ESP32-S3 technical reference manual} and \emph{ESP32-S3-DevKitC-1 user guide}.
 \end{thebibliography}
+}
 
 \end{document}

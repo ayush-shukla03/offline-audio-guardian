@@ -1,12 +1,6 @@
 #!/usr/bin/env python3
-"""Set up the uVision project files.
-
-  esd_project.uvprojx      the application (Target 1): code only, -Os, MicroLIB
-  data1_weights.uvprojx    data image @ 0x08020000  (separate project: uVision
-  data2_tables.uvprojx     data image @ 0x08040000   shares one file tree across
-  data3_clip.uvprojx       data image @ 0x08060000   targets, so these can't be
-                                                     targets of the main project)
-Idempotent.  Usage: python3 patch_uvproj.py <project dir>"""
+# sets up the uvision project files (app + the three data projects)
+# usage: python3 patch_uvproj.py <project dir>
 import sys, os, re
 proj = sys.argv[1]
 
@@ -58,21 +52,20 @@ def optx_groups(groups):
         x.append("  </Group>\n")
     return "\n".join(x)
 
-# ------------------------------------------------------------- main project
 p = os.path.join(proj, "esd_project.uvprojx")
 s = open(p, encoding="utf-8").read()
 tgt = re.search(r"    <Target>\s*<TargetName>Target 1</TargetName>.*?\n    </Target>\n", s, re.S).group(0)
 app = sub1(r"      <Groups>.*?      </Groups>", groups_xml(app_groups, True), tgt)
 cads = re.search(r"<Cads>.*?</Cads>", app, re.S)
 c = cads.group(0)
-c = sub1(r"<Optim>\d+</Optim>", "<Optim>6</Optim>", c)                     # AC6: 6 = -Os balanced
+c = sub1(r"<Optim>\d+</Optim>", "<Optim>6</Optim>", c)
 c = sub1(r"<IncludePath>.*?</IncludePath>", "<IncludePath>%s</IncludePath>" % inc, c)
 app = app[:cads.start()] + c + app[cads.end():]
-app = sub1(r"<useUlib>\d</useUlib>", "<useUlib>1</useUlib>", app)         # MicroLIB
+app = sub1(r"<useUlib>\d</useUlib>", "<useUlib>1</useUlib>", app)
 app = sub1(r"<OutputName>.*?</OutputName>", "<OutputName>esd_project</OutputName>", app)
 app = sub1(r"<TextAddressRange>.*?</TextAddressRange>", "<TextAddressRange>0x08000000</TextAddressRange>", app)
 targets = re.search(r"  <Targets>\n(.*?)  </Targets>", s, re.S)
-s = s[:targets.start(1)] + app + s[targets.end(1):]                        # only Target 1
+s = s[:targets.start(1)] + app + s[targets.end(1):]
 open(p, "w", encoding="utf-8").write(s)
 main_uvprojx = s
 
@@ -84,16 +77,15 @@ o = o[:first] + optx_groups(app_groups) + "\n" + o[rte:]
 open(po, "w", encoding="utf-8").write(o)
 main_uvoptx = o
 
-# ------------------------------------------------------------- data projects
 for name, base, f in data_projects:
     d = main_uvprojx
     d = sub1(r"<OutputName>.*?</OutputName>", "<OutputName>%s</OutputName>" % name, d)
     d = sub1(r"      <Groups>.*?      </Groups>", groups_xml([("Data", [f, "data/blob_stub.c"])], False), d)
     d = sub1(r"<TextAddressRange>.*?</TextAddressRange>", "<TextAddressRange>0x%08X</TextAddressRange>" % base, d)
     ld = re.search(r"<LDads>.*?</LDads>", d, re.S)
-    l = sub1(r"<Misc>.*?</Misc>", "<Misc>--keep=*</Misc>", ld.group(0))   # nothing references the blob
+    l = sub1(r"<Misc>.*?</Misc>", "<Misc>--keep=*</Misc>", ld.group(0))
     d = d[:ld.start()] + l + d[ld.end():]
-    d = sub1(r"  <RTE>.*?</RTE>", "  <RTE>\n    <apis/>\n    <components/>\n    <files/>\n  </RTE>", d)  # no startup
+    d = sub1(r"  <RTE>.*?</RTE>", "  <RTE>\n    <apis/>\n    <components/>\n    <files/>\n  </RTE>", d)
     open(os.path.join(proj, name + ".uvprojx"), "w", encoding="utf-8").write(d)
 
     o = main_uvoptx

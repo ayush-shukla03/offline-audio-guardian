@@ -1,21 +1,5 @@
-/*  guardian_bridge.ino  -  ESP32-S3 #1: UART <-> Wi-Fi bridge for the
- *  Offline Audio Guardian.  The STM32 has no Wi-Fi, so this board takes the
- *  STM32's state frames from UART and broadcasts them with ESP-NOW to the
- *  actuator board (ESP32-S3 #2, audio_guardian_actuators.ino).
- *
- *      STM32 PB6 (USART1 TX) --> GPIO18 (RX)      115200 8N1, 3.3 V
- *      STM32 PB7 (USART1 RX) <-- GPIO17 (TX)      optional
- *      STM32 GND             --- GND
- *
- *  Frames: "$S,<fan>,<dir>,<light>,<curtain>,<motor>,<emergency>*XX".  Each
- *  valid frame is sent over the air as "AG1" + frame; a new state is sent
- *  twice (15 ms apart) because ESP-NOW broadcast has no acknowledgement.
- *  '#' log lines from the STM32 are printed on this board's USB serial.
- *  No router, SSID or MAC address needed: both boards just use the same
- *  GUARDIAN_ESPNOW_CHANNEL (guardian_types.h).
- *
- *  Board: "ESP32S3 Dev Module", Arduino-ESP32 core 2.x or 3.x, no libraries.
- */
+// ESP32-S3 #1: takes state frames from the STM32 over uart and rebroadcasts them over ESP-NOW
+// stm32 PB6 -> GPIO18, common GND. board: ESP32S3 Dev Module
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_now.h>
@@ -63,7 +47,7 @@ static void handle_line(const char *line)
     bool changed = strcmp(line, last_frame) != 0;
     strncpy(last_frame, line, sizeof last_frame - 1);
     air_send(line);
-    if (changed) {
+    if (changed) {   // broadcasts aren't acked so send a new state twice
         Serial.printf("state -> air: %s\n", line);
         repeat_pending = true;
         repeat_at = millis() + REPEAT_GAP_MS;
@@ -77,7 +61,7 @@ void setup()
 
     WiFi.mode(WIFI_STA);
     WiFi.disconnect();
-    esp_wifi_set_channel(GUARDIAN_ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE);
+    esp_wifi_set_channel(GUARDIAN_ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE);   // both boards have to be on the same channel
     if (esp_now_init() != ESP_OK) {
         Serial.println("ESP-NOW init failed");
         return;

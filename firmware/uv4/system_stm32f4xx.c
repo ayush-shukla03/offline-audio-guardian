@@ -1,22 +1,16 @@
-/* system_stm32f4xx.c - minimal CMSIS system file for the uVision 4 / MDK 4
- * build (the uVision 5 build uses the RTE copy instead - do NOT add this file
- * to esd_project.uvprojx).
- *
- * SystemInit() runs from the startup code before main().  It only enables the
- * FPU; app/clock.c sets the 168 MHz clock in main().
- */
 #include "stm32f4xx.h"
 
 #ifndef HSE_VALUE
-#define HSE_VALUE 25000000U          /* only used if a PLL from HSE is found */
+#define HSE_VALUE 25000000U
 #endif
 #define HSI_VALUE_ESD 16000000U
 
 uint32_t SystemCoreClock = HSI_VALUE_ESD;
 
+// uvision 4 build only. just turns the FPU on, clock.c sets 168MHz in main
 void SystemInit(void)
 {
-    SCB->CPACR |= (3UL << 20) | (3UL << 22);       /* CP10, CP11 full access (FPU) */
+    SCB->CPACR |= (3UL << 20) | (3UL << 22);
 }
 
 void SystemCoreClockUpdate(void)

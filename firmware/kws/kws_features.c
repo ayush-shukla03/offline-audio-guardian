@@ -1,11 +1,10 @@
-/* kws_features.c - see kws_features.h */
 #include <math.h>
 #include <stdint.h>
 
-/* round half to even (same as numpy / lrintf) without needing lrintf */
+// round half to even like numpy, without needing lrintf (microlib)
 static int32_t round_even(float x)
 {
-    volatile float r = x + 12582912.0f;        /* 1.5 * 2^23 */
+    volatile float r = x + 12582912.0f;
     return (int32_t)(r - 12582912.0f);
 }
 #include "kws_features.h"
@@ -15,11 +14,10 @@ static int32_t round_even(float x)
 
 static float fre[NFFT], fim[NFFT];
 
-/* in-place radix-2 complex FFT, forward (e^-j), twiddles from kws_tables.c */
 static void fft1024(float *re, float *im)
 {
     unsigned i, j, k, len;
-    for (i = 1, j = 0; i < NFFT; i++) {                  /* bit reversal */
+    for (i = 1, j = 0; i < NFFT; i++) {
         unsigned bit = NFFT >> 1;
         for (; j & bit; bit >>= 1) j ^= bit;
         j ^= bit;
@@ -49,14 +47,14 @@ void kws_mfcc_frame(const int16_t *x, float *mfcc)
     int n, b, k;
 
     for (n = 0; n < KWS_FRAME_LEN; n++) {
-        fre[n] = (x[n] * (1.0f / 32768.0f)) * kws_hann[n];
+        fre[n] = (x[n] * (1.0f / 32768.0f)) * kws_hann[n];   // int16 -> float, periodic hann
         fim[n] = 0.0f;
     }
     for (; n < NFFT; n++) { fre[n] = 0.0f; fim[n] = 0.0f; }
 
     fft1024(fre, fim);
 
-    /* power spectrum only where the mel bank needs it (bins < KWS_MEL_MAX_BIN) */
+    // mel bank never goes past ~4kHz so skip the rest of the spectrum
     for (k = 0; k < KWS_MEL_MAX_BIN; k++)
         fre[k] = fre[k] * fre[k] + fim[k] * fim[k];
 
@@ -65,7 +63,7 @@ void kws_mfcc_frame(const int16_t *x, float *mfcc)
         const float *p = &fre[kws_mel_start[b]];
         float e = 0.0f;
         for (k = 0; k < kws_mel_len[b]; k++) e += p[k] * w[k];
-        logmel[b] = logf(e + 1e-6f);
+        logmel[b] = logf(e + 1e-6f);   // +1e-6 matches FEATURE_SPEC
     }
 
     for (k = 0; k < KWS_NMFCC; k++) {

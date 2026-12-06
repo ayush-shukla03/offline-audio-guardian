@@ -1,90 +1,44 @@
-/*  audio_guardian_actuators.ino  -  ESP32-S3 #2: actuator board for the
- *  Offline Audio Guardian (STM32F407 / MCBSTM32F400 runs the keyword model).
- *
- *  Data path:  STM32 --UART--> ESP32-S3 #1 (guardian_bridge.ino)
- *                    --ESP-NOW (Wi-Fi, no router)--> this board.
- *  (A direct UART link from the STM32 to GPIO18 still works as well.)
- *
- *  The STM32 sends the complete room state on every change and once a second:
- *      $S,<fan 0-3>,<dir 0=CW 1=CCW>,<light>,<curtain>,<motor>,<emergency>*XX
- *  XX = XOR of the characters between '$' and '*' (hex).  Lines starting with
- *  '#' are log text from the STM32; they are echoed to the USB serial monitor.
- *
- *  Voice command -> actuator (decided on the STM32, see app/app_config.h):
- *      up / down    fan speed +/-  (0..3)         -> FAN servo
- *      left / right fan direction CCW / CW        -> FAN servo
- *      on / off     light                         -> LED
- *      yes / no     curtain open / close          -> CURTAIN servo
- *      go           motor ON (and clears emergency)-> RELAY -> motor
- *      stop         EMERGENCY: fan 0, motor OFF (buzzer is on the STM32)
- *
- *  Wiring (ESP32-S3 GPIO)                 see esp32s3/README_ESP32.md
- *      (no wire to the STM32 needed when the bridge board is used)
- *      GPIO4   -> fan servo signal     (MG996R, powered from external 5-6 V)
- *      GPIO5   -> curtain servo signal (MG996R, powered from external 5-6 V)
- *      GPIO6   -> relay module IN         (relay contacts switch the motor supply)
- *      GPIO7   -> LED (+ 220-330 ohm resistor) -> GND
- *      GPIO38  -> on-board addressable RGB LED (DevKitC-1 v1.1; v1.0 boards use 48)
- *
- *  RGB LED meaning:  emergency     = red, fast blink
- *                    no link       = blue, slow blink
- *                    light ON      = white
- *                    light OFF     = dim green (link OK, idle)
- *
- *  Board: "ESP32S3 Dev Module" (Arduino-ESP32 core 2.x or 3.x).  No libraries.
- */
+// ESP32-S3 #2: gets the room state over ESP-NOW (or uart on GPIO18) and drives the actuators
+// fan servo GPIO4, curtain servo GPIO5, relay GPIO6, led GPIO7, rgb led GPIO38
+// servos are MG996R on their own 5-6V supply, grounds tied together
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include "guardian_types.h"
 
-/* ------------------------------- pins ------------------------------------ */
 static const int PIN_LINK_RX       = 18;
 static const int PIN_LINK_TX       = 17;
 static const int PIN_FAN_SERVO     = 4;
 static const int PIN_CURTAIN_SERVO = 5;
 static const int PIN_RELAY         = 6;
 static const int PIN_LED           = 7;
-static const int PIN_RGB           = 38;   /* on-board WS2812-type RGB LED */
+static const int PIN_RGB           = 38;   // onboard rgb on DevKitC-1 v1.1 (48 on v1.0)
 
-/* ------------------------------ settings --------------------------------- */
-static const bool RELAY_ACTIVE_HIGH = true;   /* many relay modules are active LOW: set false */
+static const bool RELAY_ACTIVE_HIGH = true;   // a lot of relay modules are active low, flip if needed
 static const bool LED_ACTIVE_HIGH   = true;
 
-/* Servos: MG996R.  The standard MG996R is a positional (about 180 degree)
-   servo, so the fan's speed and direction are shown as an angle:
-       90 deg = fan off, CW = 90 + FAN_DEG_PER_STEP * speed,
-       CCW = 90 - FAN_DEG_PER_STEP * speed   (speed 3 -> 15 or 165 deg)
-   If yours is the 360-degree (continuous rotation) MG996R, set
-   FAN_CONTINUOUS = true: speed/direction then become the pulse offset from
-   FAN_STOP_US (trim it until the servo stands still at speed 0).          */
+// MG996R is positional, so speed/dir is shown as an angle: 90 = off, +-25 deg per step.
+// set true if you have the 360 deg version
 static const bool FAN_CONTINUOUS    = false;
 static const int  FAN_DEG_PER_STEP  = 25;
 static const int  FAN_STOP_US       = 1500;
 static const int  FAN_STEP_US[4]    = { 0, 120, 250, 400 };
 
-static const int  CURTAIN_CLOSED_DEG = 10;     /* kept off the end stops */
+static const int  CURTAIN_CLOSED_DEG = 10;   // kept off the end stops
 static const int  CURTAIN_OPEN_DEG   = 100;
 
-/* Positional servos move at most 1 degree per SERVO_STEP_MS.  The MG996R can
-   draw well over 1 A when it jumps to a new angle; ramping keeps the current
-   down and the motion smooth.                                              */
-static const int  SERVO_STEP_MS = 8;
+static const int  SERVO_STEP_MS = 8;   // ramp 1 deg per step, the MG996R pulls a lot of current if it jumps
 
-/* MG996R pulse range used for 0..180 degrees.  Pulses are clamped to this
-   range.  If the horn hits its end stop and buzzes at 0 or 180, narrow it
-   (e.g. 600..2400).                                                        */
 static const int  SERVO_MIN_US = 500;
 static const int  SERVO_MAX_US = 2500;
 
-static const uint8_t RGB_BRIGHT = 40;          /* 0..255, the on-board LED is very bright */
+static const uint8_t RGB_BRIGHT = 40;
 
-static const uint32_t LINK_TIMEOUT_MS = 3000;  /* no valid frame for this long -> fail-safe */
+static const uint32_t LINK_TIMEOUT_MS = 3000;
 
-/* ------------------------------ servo PWM (LEDC, 50 Hz) ------------------ */
 static const int SERVO_HZ = 50, SERVO_BITS = 14;
-static const int CH_FAN = 0, CH_CURTAIN = 1;   /* used by core 2.x only */
+static const int CH_FAN = 0, CH_CURTAIN = 1;
 
 static void servo_attach(int pin, int ch)
 {
@@ -116,7 +70,6 @@ static int deg_to_us(int deg)
     return SERVO_MIN_US + (SERVO_MAX_US - SERVO_MIN_US) * deg / 180;
 }
 
-/* ------------------------------ state ------------------------------------ */
 static Room room = { 0, 0, 0, 0, 0, 0 };
 static bool link_ok = false;
 static uint32_t last_frame_ms = 0;
@@ -133,7 +86,7 @@ static void ramp_tick(Ramp &r)
 
 static void apply_outputs()
 {
-    bool safe = !link_ok || room.emergency;          /* fail-safe: fan stop, motor off */
+    bool safe = !link_ok || room.emergency;   // lost link or emergency -> fan off, relay open
     int fan = safe ? 0 : room.fan;
     if (fan < 0) fan = 0;
     if (fan > 3) fan = 3;
@@ -151,10 +104,9 @@ static void apply_outputs()
     curtain_ramp.target = room.curtain ? CURTAIN_OPEN_DEG : CURTAIN_CLOSED_DEG;
 }
 
-/* ------------------------------ parser ----------------------------------- */
 static bool parse_frame(const char *line)
 {
-    /* $S,f,d,l,c,m,e*XX */
+
     if (line[0] != '$') return false;
     const char *star = strchr(line, '*');
     if (!star || strlen(star) < 3) return false;
@@ -180,7 +132,7 @@ static bool parse_frame(const char *line)
 static void handle_line(const char *line)
 {
     if (line[0] == '#') {
-        Serial.println(line);                            /* STM32 log -> USB monitor */
+        Serial.println(line);
     } else if (parse_frame(line)) {
         bool changed = !link_ok;
         last_frame_ms = millis();
@@ -198,13 +150,11 @@ static void handle_line(const char *line)
     }
 }
 
-/* ---- source 1: ESP-NOW from the bridge board ----
-   The callback runs in the Wi-Fi task: it only copies the newest frame; the
-   frame is applied in loop().  Only the newest matters (it is a full state). */
 static portMUX_TYPE air_mux = portMUX_INITIALIZER_UNLOCKED;
 static char air_buf[96];
 static volatile bool air_new = false;
 
+// runs in the wifi task, just copy the latest frame and deal with it in loop()
 static void espnow_rx(ESPNOW_RX_ARGS)
 {
     (void)info;
@@ -230,7 +180,6 @@ static void poll_air()
     handle_line(line);
 }
 
-/* ---- source 2: optional direct UART from the STM32 (GPIO18) ---- */
 static char rx_line[96];
 static size_t rx_len = 0;
 
@@ -249,7 +198,6 @@ static void poll_uart()
     }
 }
 
-/* ------------------------------ RGB status LED --------------------------- */
 static void rgb_write(uint8_t r, uint8_t g, uint8_t b)
 {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
@@ -264,23 +212,23 @@ static void rgb_tick()
     static uint32_t last = 0xFFFFFFFFu;
     uint32_t t = millis();
     uint8_t r = 0, g = 0, b = 0;
+    // red blink = emergency, blue blink = no link, white = light on, dim green = idle
     if (link_ok && room.emergency) {
-        if ((t / 125) & 1) r = RGB_BRIGHT;                    /* 4 Hz red blink   */
+        if ((t / 125) & 1) r = RGB_BRIGHT;
     } else if (!link_ok) {
-        if ((t / 500) & 1) b = RGB_BRIGHT;                    /* 1 Hz blue blink  */
+        if ((t / 500) & 1) b = RGB_BRIGHT;
     } else if (room.light) {
-        r = g = b = RGB_BRIGHT;                               /* white            */
+        r = g = b = RGB_BRIGHT;
     } else {
-        g = RGB_BRIGHT / 8;                                   /* dim green        */
+        g = RGB_BRIGHT / 8;
     }
     uint32_t c = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
-    if (c != last) {                                          /* only on change   */
+    if (c != last) {
         last = c;
         rgb_write(r, g, b);
     }
 }
 
-/* ------------------------------ Arduino ---------------------------------- */
 void setup()
 {
     Serial.begin(115200);
@@ -293,7 +241,7 @@ void setup()
     servo_write_us(PIN_CURTAIN_SERVO, CH_CURTAIN, deg_to_us(curtain_ramp.deg));
     if (FAN_CONTINUOUS) servo_write_us(PIN_FAN_SERVO, CH_FAN, FAN_STOP_US);
     else                servo_write_us(PIN_FAN_SERVO, CH_FAN, deg_to_us(fan_ramp.deg));
-    apply_outputs();                                     /* fail-safe until the first frame */
+    apply_outputs();
 
     WiFi.mode(WIFI_STA);
     WiFi.disconnect();

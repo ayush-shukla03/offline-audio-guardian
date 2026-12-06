@@ -1,19 +1,3 @@
-/* main.c - Offline Audio Guardian on Keil MCBSTM32F400 (STM32F407IG)
- *
- *   on-board PDM mic -> I2S2/DMA -> PDM->PCM (audio/) -> MFCC + int8 DS-CNN
- *   (kws/) -> threshold/voting (app/kws_engine.c) -> GLCD + LED (app/app_ui.c)
- *
- * The weights/tables are NOT in this image (32 KB linker limit): they are
- * flashed once by data1_weights / data2_tables / data3_clip.uvprojx and
- * checked (CRC) at start-up - see README.
- *
- * USER button (PG15): run the golden self-test (no mic needed); press again
- * to go back to listening.
- *
- * Screen, bottom rows (6x8 font):
- *   row 27  last window: top class + probability
- *   row 28  pk = loudest sample in the last 1 s (dBFS), MFCC/net time, overruns
- */
 #include <stdio.h>
 #include "stm32f4xx.h"
 #include "GLCD.h"
@@ -28,12 +12,9 @@
 #include "blobs.h"
 #include "uart_link.h"
 
-/* ---------------------------- 1 ms time base ------------------------------- */
 static volatile uint32_t g_ms;
 void SysTick_Handler(void) { g_ms++; }
 
-/* ------------------------------ USER button -------------------------------- */
-/* Idle level is read at start-up, so no assumption about polarity is needed.  */
 static uint8_t btn_idle;
 
 static uint8_t btn_raw(void)
@@ -45,12 +26,13 @@ static void btn_init(void)
 {
     RCC->AHB1ENR |= GPIO_CLK_BIT(USER_BTN_PORT);
     (void)RCC->AHB1ENR;
-    USER_BTN_PORT->MODER &= ~(3UL << (2 * USER_BTN_PIN));         /* input */
-    USER_BTN_PORT->PUPDR &= ~(3UL << (2 * USER_BTN_PIN));         /* board has R84 pull-up */
+    USER_BTN_PORT->MODER &= ~(3UL << (2 * USER_BTN_PIN));
+    USER_BTN_PORT->PUPDR &= ~(3UL << (2 * USER_BTN_PIN));
+    // read the idle level instead of assuming the polarity
     btn_idle = btn_raw();
 }
 
-static uint8_t btn_pressed_edge(uint32_t now)                     /* 30 ms debounce */
+static uint8_t btn_pressed_edge(uint32_t now)
 {
     static uint8_t held;
     static uint32_t t_change;
@@ -63,10 +45,8 @@ static uint8_t btn_pressed_edge(uint32_t now)                     /* 30 ms debou
     return 0;
 }
 
-/* ------------------------------ label -> command --------------------------- */
 static const cmd_t cmd_map[KWS_CLASSES] = KWS_CMD_MAP;
 
-/* ---------------------------------- main ----------------------------------- */
 int main(void)
 {
     enum { LISTEN, SELFTEST } mode = LISTEN;
@@ -77,13 +57,14 @@ int main(void)
     SysTick_Config(SystemCoreClock / 1000U);
     cycles_init();
 
-    GLCD_Init();            /* FSMC, LCD pins and PC7 backlight */
+    GLCD_Init();
     btn_init();
     ui_init();
     link_init();
-    link_send_state(ui_room());                /* ESP32 starts from "all off" */
+    link_send_state(ui_room());
 
-    if (!blob_ok(1) || !blob_ok(2)) {          /* weights / tables missing or stale */
+    // weights/tables are flashed separately (32KB limit), check they're actually there
+    if (!blob_ok(1) || !blob_ok(2)) {
         ui_page("DATA MISSING");
         ui_line(5, blob_ok(1) ? "data1_weights: ok" : "data1_weights: NOT FLASHED / OLD", blob_ok(1));
         ui_line(7, blob_ok(2) ? "data2_tables : ok" : "data2_tables : NOT FLASHED / OLD", blob_ok(2));
@@ -104,14 +85,14 @@ int main(void)
     for (;;) {
         uint32_t now = g_ms;
 
-        if (btn_pressed_edge(now) && !ui_emergency()) {   /* no self-test during an alarm */
+        if (btn_pressed_edge(now) && !ui_emergency()) {   // no self-test while the alarm is on
             if (mode == LISTEN) {
                 mode = SELFTEST;
                 selftest_run();
             } else {
                 mode = LISTEN;
                 ui_show_idle();
-                kws_engine_reset();                  /* drop audio heard meanwhile */
+                kws_engine_reset();
             }
         }
 
@@ -125,7 +106,8 @@ int main(void)
                 int ignored = ui_emergency() && c != CMD_GO;
                 if (c != CMD_NONE) {
                     ui_show_command(c, now);
-                    link_send_state(ui_room());          /* push the change at once */
+                    // push it straight away, don't wait for the heartbeat
+                    link_send_state(ui_room());
                     next_beat = now + LINK_HEARTBEAT_MS;
                 }
                 snprintf(line, sizeof line, "ACCEPTED: %s%s", kws_labels[r.accepted],
@@ -155,7 +137,7 @@ int main(void)
             ui_tick(now);
         }
 
-        if ((int32_t)(now - next_beat) >= 0) {            /* heartbeat, every mode */
+        if ((int32_t)(now - next_beat) >= 0) {
             next_beat = now + LINK_HEARTBEAT_MS;
             link_send_state(ui_room());
         }
